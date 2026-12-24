@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flossware-accelerator"
+version = "0.1.0"
+description = "Vendor-neutral inference and execution contracts for FlossWare accelerator backends"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "FlossWare"}]
+
+# Stdlib only — no dependencies by design.
+
+[project.urls]
+Homepage = "https://github.com/FlossWare/accelerator"
+Issues = "https://github.com/FlossWare/thinkpad-p1-gen8/issues/26"
+
+[tool.setuptools.packages.find]
+include = ["accelerator*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

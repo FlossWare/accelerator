@@ -1,0 +1,155 @@
+# FlossWare Accelerator Contracts
+
+Vendor-neutral contracts for inference execution on accelerators (NPU, GPU,
+CPU) and the schedulers that admit work to them.  Design issue:
+[FlossWare/thinkpad-p1-gen8#26](https://github.com/FlossWare/thinkpad-p1-gen8/issues/26)
+(scheduler: #27, backend decoupling: #28, GPU: #29, NPU: #30).
+
+This document is the authority for semantics; the Python package under
+`accelerator/` is its executable form, and `tests/` its conformance suites.
+An implementation that passes the suites but contradicts this document has a
+bug — in the implementation or here, fixed together.
+
+## Ownership boundaries
+
+| Concern | Owner |
+|---|---|
+| Protocol adapters (OpenAI, Anthropic, native REST) | `accelerator` adapters (serving repos consume them) |
+| Routing (choose a backend for a request) | caller / routing policy in `accelerator` |
+| Scheduling (admission, ordering, dispatch) | `ExecutionScheduler` implementations |
+| Backend execution (OpenVINO NPU, Vulkan GPU, Ollama, CPU, fake) | `accelerator-npu`, `accelerator-gpu`, other backend repos |
+| Machine-specific config, integration, validation | `thinkpad-p1-gen8` |
+
+A backend must not know which scheduler submitted its work.  A scheduler
+must not depend on OpenVINO/Vulkan/Ollama-specific APIs.  Routing is
+separate from scheduling and from backend execution.
+
+## The three facts that are never conflated
+
+1. **Discovery** — the device is present (PCI, driver).  `DeviceProvider.discover()`.
+2. **Readiness** — the runtime initialized for it (plugin loaded, pipeline
+   built).  `DeviceProvider.readiness()`.
+3. **Execution** — a request actually ran on the device.  Proven *only* by a
+   completed `InferenceResult.executed_on`.  Loading a plugin is not
+   evidence of execution (thinkpad-p1-gen8 #6).
+
+## Request model
+
+`InferenceRequest`: `request_id`, `model`, `prompt`, `max_new_tokens`,
+optional `session`, optional `deadline`, `created` (monotonic), `metadata`.
+
+- **Deadline** is an absolute `time.monotonic()` value that spans queue wait
+  *and* execution.  A request whose deadline expires while queued becomes
+  EXPIRED and is never dispatched — a caller timeout can never make queued
+  work execute unexpectedly afterwards.  Running work that passes its
+  deadline is the backend's cooperative-cancellation concern, not a silent
+  kill.
+- **Session** is an opaque conversation key; backends without sessions
+  treat each request independently.
+- Adapters translate protocol payloads (OpenAI/Anthropic/native) into this
+  shape *before* submission; backends never see protocol details.
+
+## Result model
+
+`InferenceResult`: `request_id`, `text`, `generated_tokens`,
+`finish_reason`, `backend`, `device`, `queue_wait_s`, `execution_s`,
+optional `token_ids`, `fallback_used`/`fallback_reason`, `details`.
+
+- `generated_tokens` is a true tokenizer count, never `len(text)//4`-style
+  estimation.
+- `finish_reason` (`end_turn` | `max_tokens` | `length` | `cancelled`)
+  reports why generation actually stopped; adapters must not default it.
+- `backend`/`device` name what *actually executed* the request.
+- `fallback_used`/`fallback_reason` exist so an explicit fallback policy is
+  observable.  Fallback is **disabled by default**; when a routing layer
+  enables it, the result must record it.
+
+## Error model
+
+`ExecutionError` with a stable `ErrorKind`:
+
+| Kind | Meaning | Typical mapping |
+|---|---|---|
+| `invalid_request` | caller error, do not retry as-is | 400 |
+| `unsupported_model` | backend cannot serve the model | 404/400 |
+| `device_unavailable` | requested device absent/not ready | 503 |
+| `overload` | admission refused (queue full, cap reached) | 429/503 |
+| `backend_failure` | execution raised | 500 |
+| `timeout` | deadline exceeded | 504 |
+
+Only `overload` is `retryable` by contract (a later retry of the same
+request can succeed).
+
+## Lifecycle states
+
+```
+SUBMITTED ─┬─> ACCEPTED ─┬─> QUEUED ─┬─> RUNNING ─┬─> COMPLETED
+           │            │           ├─> CANCELLED └─> FAILED
+           │            └─> REJECTED├─> EXPIRED
+           └─> REJECTED              └─> CANCELLED
+                                    RUNNING ─> CANCELLED (cooperative only)
+```
+
+(See `accelerator/contracts/states.py::LEGAL_TRANSITIONS` for the exact
+table.)  Rules:
+
+- Implementations may skip non-applicable intermediate states (direct:
+  SUBMITTED → RUNNING → terminal).
+- Terminal states are final; nothing transitions out of them.
+- Only RUNNING → COMPLETED means execution happened.  No state short-cuts
+  QUEUED to COMPLETED.
+- CANCELLED from RUNNING is only reachable when the backend supports
+  cooperative cancellation; otherwise the request completes or fails
+  normally and `cancel()` returns False — truthfully.
+
+## Scheduler contract
+
+`ExecutionScheduler.submit(request, backend)` → `ExecutionHandle`.
+
+- **Routing stays with the caller**: the backend is passed explicitly, so a
+  scheduler can never silently re-route work or fall back across backends.
+- **Bounded admission**: overload raises `OverloadError` at submit; queues
+  never grow without bound and never drop work silently.  Saturation is a
+  documented, retryable response.
+- **Cancellation before dispatch is absolute**: a cancelled queued job is
+  never dispatched.  Cancellation of running work is cooperative.
+- **Metrics** (`SchedulerMetrics`) distinguish submitted, rejected,
+  completed, failed, cancelled, expired, plus queued/active gauges.  FIFO
+  first; priority scheduling only with a measured need (issue #27 non-goal).
+- **Non-goals** for v1: distributed scheduling, a queue daemon/broker,
+  remote backends.
+
+## Backend contract
+
+`InferenceBackend.capabilities()` + `execute(request)` + `supports(request)`.
+
+- **No silent fallback**: if the requested device cannot execute, raise
+  `DeviceUnavailableError` — never execute on a different device and report
+  the requested one.  An NPU-only request must never silently run on CPU.
+- **Failure isolation**: one request's exception must not break the next.
+- **Truthful results**: real token counts, real finish reason, real
+  execution device.
+- `supports()` is the fail-fast admission check (model + explicit device
+  preference); per-request constraints (prompt length, KV window) override
+  it to reject at admission rather than mid-execution.
+
+## Streaming
+
+v1 execution is **non-streaming**; `BackendCapabilities.supports_streaming`
+defaults to False.  Adapters must not pretend to stream: waiting for the
+full generation and emitting it as one delta is not streaming (thinkpad
+p1-gen8 #24).  When a backend declares streaming support, the result/handle
+semantics for incremental delivery will be added to *this* document first.
+
+## Observers
+
+`ExecutionObserver.on_event(ExecutionEvent)` — lifecycle and timing facts.
+Emitters isolate themselves: an observer exception is logged and dropped,
+never propagated into execution.  Observers never gate execution.
+
+## What this deliberately is not
+
+- A plugin framework or dependency-injection container.
+- A distributed scheduler or queue service.
+- A rewrite trigger: existing adapters migrate incrementally, keeping their
+  external protocol contracts unchanged (issue #28).
