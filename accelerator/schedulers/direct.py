@@ -18,8 +18,9 @@ import time
 from ..contracts import (ErrorKind, ExecutionError, ExecutionEvent,
                          ExecutionHandle, ExecutionScheduler, ExecutionState,
                          InferenceRequest, InferenceResult, OverloadError,
-                         SchedulerMetrics, UnsupportedModelError,
-                         is_terminal, transition_allowed)
+                         REQUEST_TYPES, SchedulerMetrics,
+                         UnsupportedModelError, is_terminal,
+                         transition_allowed)
 from ..contracts.observer import ExecutionObserver
 
 #: Metric tallies per terminal state.
@@ -54,10 +55,11 @@ class DirectScheduler(ExecutionScheduler):
     def submit(self, request: InferenceRequest, backend) -> ExecutionHandle:
         if self._stopped:
             raise OverloadError('scheduler is shut down')
-        if not isinstance(request, InferenceRequest):
+        if not isinstance(request, REQUEST_TYPES):
             self._tally_rejected()
             raise ExecutionError(ErrorKind.INVALID_REQUEST,
-                                 f'expected InferenceRequest, got {type(request).__name__}')
+                                 f'expected a request object, got '
+                                 f'{type(request).__name__}')
         try:
             supported = backend.supports(request)
         except ExecutionError:

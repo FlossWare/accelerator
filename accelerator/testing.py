@@ -32,11 +32,12 @@ from . import (ErrorKind, ExecutionError, ExecutionEvent, ExecutionHandle,
                FinishReason, InferenceBackend, InferenceRequest,
                InferenceResult, OverloadError, UnsupportedModelError,
                is_terminal)
+from .contracts.embeddings import EmbeddingBackend, EmbeddingRequest
 from .contracts.observer import ExecutionObserver
 
 __all__ = ['BackendConformanceMixin', 'SchedulerConformanceMixin',
            'QueuedSchedulerConformanceMixin', 'RecordingObserver',
-           'build_request']
+           'build_request', 'EmbeddingBackendConformanceMixin']
 
 
 # ---------------------------------------------------------------------------
@@ -529,3 +530,107 @@ class QueuedSchedulerConformanceMixin(SchedulerConformanceMixin):
                          f'accounting mismatch: {m.snapshot()}')
         self.assertEqual(backend.execution_count
                          + m.cancelled + m.expired + m.active_now, m.submitted)
+
+
+# ---------------------------------------------------------------------------
+# Embedding backend conformance
+# ---------------------------------------------------------------------------
+
+class EmbeddingBackendConformanceMixin:
+    """Contract tests for any :class:`~accelerator.contracts.embeddings.
+    EmbeddingBackend` (the ensemble embedder migration).
+
+    Subclasses implement ``make_backend()`` returning a FRESH backend.
+    """
+
+    def make_backend(self) -> EmbeddingBackend:
+        raise NotImplementedError
+
+    def make_valid_request(self, backend, texts=('hello',), **overrides
+                            ) -> EmbeddingRequest:
+        caps = backend.capabilities()
+        base = dict(request_id='er-test', model=next(iter(caps.models)),
+                    texts=texts)
+        base.update(overrides)
+        return EmbeddingRequest(**base)
+
+    # -- shape truth -----------------------------------------------------------
+
+    def test_vector_count_matches_texts_and_dimensions_declared(self):
+        backend = self.make_backend()
+        result = backend.embed(self.make_valid_request(backend,
+                                                        ('a', 'b', 'c')))
+        self.assertEqual(len(result.embeddings), 3)
+        for vector in result.embeddings:
+            self.assertEqual(len(vector), result.dimensions)
+        self.assertEqual(result.dimensions,
+                         backend.capabilities().dimensions)
+
+    def test_request_id_round_trips(self):
+        backend = self.make_backend()
+        req = self.make_valid_request(backend)
+        self.assertEqual(backend.embed(req).request_id, req.request_id)
+
+    def test_model_reported_in_result(self):
+        backend = self.make_backend()
+        result = backend.embed(self.make_valid_request(backend))
+        self.assertEqual(result.model,
+                         next(iter(backend.capabilities().models)))
+
+    # -- admission ---------------------------------------------------------------
+
+    def test_unsupported_model_raises(self):
+        backend = self.make_backend()
+        with self.assertRaises(UnsupportedModelError):
+            backend.embed(self.make_valid_request(backend,
+                                                  model='no-such-model'))
+
+    def test_empty_texts_refused_with_reason(self):
+        backend = self.make_backend()
+        with self.assertRaises(ExecutionError) as ctx:
+            backend.supports(self.make_valid_request(backend, texts=()))
+        self.assertEqual(ctx.exception.kind, ErrorKind.INVALID_REQUEST)
+
+    def test_batch_over_limit_refused_at_admission(self):
+        backend = self.make_backend()
+        caps = backend.capabilities()
+        if getattr(backend, '_max_texts', None) is None:
+            self.skipTest('backend has no max_texts knob')
+        backend._max_texts = 2
+        try:
+            with self.assertRaises(ExecutionError) as ctx:
+                backend.supports(self.make_valid_request(backend,
+                                                         ('a', 'b', 'c')))
+            self.assertIn('max_texts', ctx.exception.message)
+        finally:
+            backend._max_texts = caps.max_texts
+
+    def test_oversized_text_refused_at_admission(self):
+        backend = self.make_backend()
+        with self.assertRaises(ExecutionError) as ctx:
+            backend.supports(self.make_valid_request(
+                backend, ('x' * (backend.capabilities().max_text_chars
+                                 + 1),)))
+        self.assertIn('max_text_chars', ctx.exception.message)
+
+    # -- no silent fallback + failure isolation ------------------------------------
+
+    def test_no_silent_fallback_when_device_unavailable(self):
+        backend = self.make_backend()
+        if not hasattr(backend, 'device_ready'):
+            self.skipTest('backend has no unavailability knob')
+        backend.device_ready = False
+        with self.assertRaises(ExecutionError) as ctx:
+            backend.embed(self.make_valid_request(backend))
+        self.assertEqual(ctx.exception.kind, ErrorKind.DEVICE_UNAVAILABLE)
+
+    def test_failure_does_not_break_next_request(self):
+        backend = self.make_backend()
+        if not hasattr(backend, 'fail_on_text'):
+            self.skipTest('backend has no failure-injection knob')
+        backend.fail_on_text = 'BOOM'
+        with self.assertRaises(ExecutionError) as ctx:
+            backend.embed(self.make_valid_request(backend, ('BOOM',)))
+        self.assertEqual(ctx.exception.kind, ErrorKind.BACKEND_FAILURE)
+        ok = backend.embed(self.make_valid_request(backend, ('fine',)))
+        self.assertEqual(len(ok.embeddings), 1)

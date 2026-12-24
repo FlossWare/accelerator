@@ -212,6 +212,29 @@ no HTTP; the serving layer owns transport.  The rules:
   404, OVERLOAD 429, DEVICE_UNAVAILABLE 503, BACKEND_FAILURE 500, TIMEOUT
   504).
 
+## Embeddings (ensemble embedder migration)
+
+`EmbeddingRequest` (texts, mode, model, deadline) and `EmbeddingResult`
+(embeddings, dimensions, backend/device, timings) mirror the generation
+model, with the same rules:
+
+- **Shape truth**: a result's vectors must match the request's text
+  count and the declared `dimensions`; no silent padding or trimming.
+- **Mode is explicit** (`DOCUMENT`/`QUERY`): backends apply the mode's
+  conventions (nomic prefixes) and results record what ran.
+- **Admission is honest**: batch limits (`max_texts`, `max_text_chars`)
+  are checked in `supports()` and raise with the specific reason; an
+  unavailable device raises `DEVICE_UNAVAILABLE` — never a silent CPU
+  fallback (the embed runtime's fail-closed behaviour, now contractual).
+- **Same schedulers**: `EmbeddingBackend.execute` delegates to `embed`,
+  so `DirectScheduler` and `BoundedFifoScheduler` drive embed work
+  unchanged — bounded admission, expiry spanning queue wait,
+  cancellation, and metrics all apply. The schedulers accept
+  `REQUEST_TYPES` (generation and embedding requests).
+
+The conformance suite is
+`accelerator.testing.EmbeddingBackendConformanceMixin`.
+
 ## Streaming
 
 v1 execution is **non-streaming**; `BackendCapabilities.supports_streaming`

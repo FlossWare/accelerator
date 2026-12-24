@@ -32,8 +32,9 @@ import time
 from ..contracts import (ErrorKind, ExecutionError, ExecutionEvent,
                          ExecutionHandle, ExecutionScheduler, ExecutionState,
                          InferenceRequest, InferenceResult, OverloadError,
-                         SchedulerMetrics, UnsupportedModelError,
-                         is_terminal, transition_allowed)
+                         REQUEST_TYPES, SchedulerMetrics,
+                         UnsupportedModelError, is_terminal,
+                         transition_allowed)
 from ._util import TERMINAL_COUNTER, emit
 
 
@@ -87,11 +88,11 @@ class BoundedFifoScheduler(ExecutionScheduler):
         with self._lock:
             if self._stopped:
                 raise OverloadError('scheduler is shut down')
-            if not isinstance(request, InferenceRequest):
+            if not isinstance(request, REQUEST_TYPES):
                 self._metrics.rejected += 1
                 raise ExecutionError(
                     ErrorKind.INVALID_REQUEST,
-                    f'expected InferenceRequest, got {type(request).__name__}')
+                    f'expected a request object, got {type(request).__name__}')
             try:
                 supported = backend.supports(request)
             except ExecutionError:

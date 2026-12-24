@@ -40,12 +40,16 @@ accelerator/
   schedulers/       DirectScheduler, BoundedFifoScheduler (issue #27)
   routing.py        Router + explicit, observable fallback policy (#28)
   adapters/         OpenAI + Anthropic protocol translation (#28; thinkpad #24)
+  contracts/
+    embeddings.py   EmbeddingRequest/Result/Backend (+ fakes, conformance):
+                    embedders ride the SAME schedulers as generation
 tests/
   test_conformance_backend.py    the suite any backend must pass
   test_conformance_scheduler.py  the suite any scheduler must pass
   test_contracts.py              state machine + deadline + fakes
   test_routing.py                no-silent-fallback + fallback observability
   test_adapters.py               honest usage/stop-reason + structured 400s
+  test_embeddings.py             embedding contract + scheduler reuse
 ```
 
 Stdlib only; Python ≥ 3.10; no hardware required for any test.

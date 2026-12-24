@@ -12,7 +12,9 @@ import threading
 import time
 
 from .contracts import (BackendCapabilities, DeviceInfo, DeviceKind,
-                        DeviceReadiness, DeviceProvider, ErrorKind,
+                        DeviceReadiness, DeviceProvider, EmbedMode,
+                        EmbeddingBackend, EmbeddingCapabilities,
+                        EmbeddingRequest, EmbeddingResult, ErrorKind,
                         ExecutionError, FinishReason, InferenceBackend,
                         InferenceRequest, InferenceResult, ModelInfo,
                         ModelRegistry, UnsupportedModelError)
@@ -179,3 +181,86 @@ class FakeModelRegistry(ModelRegistry):
             return self._models[model]
         except KeyError:
             raise KeyError(f'unknown model {model!r}') from None
+
+
+class FakeEmbedBackend(EmbeddingBackend):
+    """Deterministic embedding backend for tests.
+
+    Vectors are seeded by (text, index, mode) and L2-normalized, so the
+    same request always embeds identically and norms are exactly 1.
+    Behaviour knobs mirror the generation fake: ``fail_on_text``,
+    ``device_ready``, ``execute_delay_s``; ``modes_seen`` records the
+    modes that executed.
+    """
+
+    name = 'fake-embed'
+
+    def __init__(self, model: str = 'nomic-embed-text-v1.5',
+                 device: str = 'GPU',
+                 dimensions: int = 768,
+                 max_texts: int = 64,
+                 max_text_chars: int = 65536,
+                 execute_delay_s: float = 0.0,
+                 fail_on_text: str | None = None,
+                 device_ready: bool = True):
+        self._model = model
+        self._device = device
+        self._dimensions = dimensions
+        self._max_texts = max_texts
+        self._max_text_chars = max_text_chars
+        self.execute_delay_s = execute_delay_s
+        self.fail_on_text = fail_on_text
+        self.device_ready = device_ready
+        self.execution_count = 0
+        self.failure_count = 0
+        self.modes_seen: list = []
+
+    def capabilities(self) -> EmbeddingCapabilities:
+        return EmbeddingCapabilities(
+            backend=self.name,
+            models=frozenset({self._model}),
+            devices=frozenset({self._device}),
+            dimensions=self._dimensions,
+            max_texts=self._max_texts,
+            max_text_chars=self._max_text_chars,
+        )
+
+    def embed(self, request: EmbeddingRequest) -> EmbeddingResult:
+        caps = self.capabilities()
+        if request.model not in caps.models:
+            raise UnsupportedModelError(request.model, self.name)
+        if not self.device_ready:
+            raise ExecutionError(ErrorKind.DEVICE_UNAVAILABLE,
+                                 f'fake device {self._device!r} is not ready')
+        t0 = time.monotonic()
+        self.execution_count += 1
+        self.modes_seen.append(request.mode)
+        if self.execute_delay_s:
+            time.sleep(self.execute_delay_s)
+        if self.fail_on_text is not None and \
+                self.fail_on_text in request.texts:
+            self.failure_count += 1
+            raise ExecutionError(
+                ErrorKind.BACKEND_FAILURE,
+                f'fake failure on text {self.fail_on_text!r}')
+        embeddings = []
+        for i, text in enumerate(request.texts):
+            seed = hash((text, i, request.mode.value)) & 0xFFFFFFFF
+            raw = []
+            for d in range(self._dimensions):
+                # xorshift-ish deterministic spread from the seed
+                seed = (1103515245 * seed + 12345 + d) & 0x7FFFFFFF
+                raw.append((seed / 0x7FFFFFFF) - 0.5)
+            norm = sum(v * v for v in raw) ** 0.5
+            embeddings.append(tuple(v / norm for v in raw))
+        return EmbeddingResult(
+            request_id=request.request_id,
+            model=request.model,
+            dimensions=self._dimensions,
+            embeddings=tuple(embeddings),
+            backend=self.name,
+            device=self._device,
+            total_tokens=sum(len(t.split()) for t in request.texts),
+            execution_s=round(time.monotonic() - t0, 6),
+            details={'mode': request.mode.value},
+        )

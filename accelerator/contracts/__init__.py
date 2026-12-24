@@ -15,7 +15,13 @@ from .backend import InferenceBackend
 from .scheduler import (ExecutionScheduler, ExecutionHandle, SchedulerMetrics)
 from .devices import (DeviceKind, DeviceInfo, DeviceReadiness, DeviceProvider,
                       ModelRegistry)
+from .embeddings import (EmbedMode, EmbeddingBackend, EmbeddingCapabilities,
+                         EmbeddingRequest, EmbeddingResult)
 from .observer import ExecutionEvent, ExecutionObserver
+
+#: Request types the schedulers accept: generation and embedding requests
+#: share the execution interface (request_id, deadline, expired()).
+REQUEST_TYPES = (InferenceRequest, EmbeddingRequest)
 
 __all__ = [
     'ExecutionState', 'TERMINAL_STATES', 'LEGAL_TRANSITIONS',
@@ -27,5 +33,7 @@ __all__ = [
     'ExecutionScheduler', 'ExecutionHandle', 'SchedulerMetrics',
     'DeviceKind', 'DeviceInfo', 'DeviceReadiness', 'DeviceProvider',
     'ModelRegistry',
-    'ExecutionEvent', 'ExecutionObserver',
+    'EmbedMode', 'EmbeddingBackend', 'EmbeddingCapabilities',
+    'EmbeddingRequest', 'EmbeddingResult',
+    'ExecutionEvent', 'ExecutionObserver', 'REQUEST_TYPES',
 ]
