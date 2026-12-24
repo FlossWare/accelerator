@@ -186,13 +186,41 @@ contract:
   time* — the handle may still report COMPLETED if execution won the race;
   callers re-check state.
 
+## Protocol adapters (issue #28, thinkpad-p1-gen8 #24)
+
+`accelerator.adapters` translates OpenAI Chat Completions and Anthropic
+Messages payloads to/from the normalized request/result — pure functions,
+no HTTP; the serving layer owns transport.  The rules:
+
+- **Usage is never estimated.**  `usage` fields come from the result's
+  tokenizer-true `prompt_tokens`/`generated_tokens`; if a backend did not
+  provide them, rendering raises rather than guessing (`len(text)//4`-style
+  estimates are forbidden).  Backends MUST set `prompt_tokens`.
+- **stop/finish reasons are reported, never defaulted.**  END_TURN →
+  `end_turn`/`stop`; MAX_TOKENS and LENGTH (capacity stop) →
+  `max_tokens`/`length` — a capacity stop is a length stop in both
+  protocols, never a natural turn.
+- **Streaming is refused, not faked.**  `stream: true` gets a structured
+  400 stating the backend is non-streaming.  Delivering the whole
+  generation as one pseudo-delta hides real first-token latency and is a
+  contract violation (thinkpad #24).
+- **Malformed input is a structured 400** (`AdapterError` carries the
+  status and protocol-shaped body) — never an unhandled exception.
+  Non-text content blocks are refused explicitly, not silently dropped.
+- Contract execution errors map to protocol responses via
+  `http_status_for`/`error_body` (INVALID_REQUEST 400, UNSUPPORTED_MODEL
+  404, OVERLOAD 429, DEVICE_UNAVAILABLE 503, BACKEND_FAILURE 500, TIMEOUT
+  504).
+
 ## Streaming
 
 v1 execution is **non-streaming**; `BackendCapabilities.supports_streaming`
 defaults to False.  Adapters must not pretend to stream: waiting for the
 full generation and emitting it as one delta is not streaming (thinkpad
-p1-gen8 #24).  When a backend declares streaming support, the result/handle
-semantics for incremental delivery will be added to *this* document first.
+p1-gen8 #24).  Adapters therefore REFUSE `stream: true` with a structured
+400 until real incremental delivery exists.  When a backend declares
+streaming support, the result/handle semantics for incremental delivery
+will be added to *this* document first.
 
 ## Observers
 

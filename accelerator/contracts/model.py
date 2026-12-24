@@ -80,7 +80,9 @@ class FinishReason(Enum):
 class InferenceResult:
     """One completed inference execution.
 
-    ``generated_tokens`` is the true tokenizer count of ``text``.
+    ``generated_tokens`` is the true tokenizer count of ``text``;
+    ``prompt_tokens`` the tokenizer count of the prompt that produced it
+    (protocol adapters need it for usage; never estimate from characters).
     ``executed_on`` names the backend and device that actually ran the
     request -- the only execution evidence the contracts recognize.
     ``fallback_used``/``fallback_reason`` are how an *explicit* fallback
@@ -93,6 +95,7 @@ class InferenceResult:
     finish_reason: FinishReason
     backend: str                    # backend implementation name
     device: str                     # device that actually executed (e.g. 'NPU')
+    prompt_tokens: Optional[int] = None
     queue_wait_s: float = 0.0
     execution_s: float = 0.0
     token_ids: Optional[list] = None
