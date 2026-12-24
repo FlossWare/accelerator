@@ -25,12 +25,25 @@ DEFAULT_MAX_TOKENS = 256
 
 
 class OpenAIChatAdapter:
-    """Translate Chat Completions payloads <-> the normalized contract."""
+    """Translate Chat Completions payloads <-> the normalized contract.
+
+    ``prompt_formatter(system, turns)`` mirrors the Anthropic hook: the
+    adapter hardcodes no chat template.  OpenAI carries ``system`` as an
+    inline role, so *system* is always ``''`` here and system turns
+    arrive inside *turns*; the default flattens raw texts with
+    ``prompt_separator``.
+    """
 
     def __init__(self, default_max_tokens: int = DEFAULT_MAX_TOKENS,
-                 prompt_separator: str = '\n\n'):
+                 prompt_separator: str = '\n\n',
+                 prompt_formatter=None):
         self._default_max_tokens = default_max_tokens
         self._sep = prompt_separator
+        self._formatter = prompt_formatter or self._default_formatter
+
+    @staticmethod
+    def _default_formatter(system: str, turns: list) -> str:
+        return '\n\n'.join(text for _r, text in turns)
 
     # -- protocol -> contract ---------------------------------------------------
 
@@ -62,7 +75,7 @@ class OpenAIChatAdapter:
             raise AdapterError.openai(
                 400, 'messages must be a non-empty array', param='messages')
         turns = [self._turn(m, i) for i, m in enumerate(messages)]
-        prompt = self._sep.join(turns)
+        prompt = self._formatter('', turns)
         if not prompt.strip():
             raise AdapterError.openai(
                 400, 'messages must contain text', param='messages')
@@ -106,7 +119,7 @@ class OpenAIChatAdapter:
 
     # -- internals -------------------------------------------------------------
 
-    def _turn(self, message, index: int) -> str:
+    def _turn(self, message, index: int) -> tuple:
         if not isinstance(message, dict):
             raise AdapterError.openai(
                 400, f'messages[{index}] must be an object',
@@ -122,7 +135,7 @@ class OpenAIChatAdapter:
             raise AdapterError.openai(
                 400, f'messages[{index}].content must contain text',
                 param=f'messages[{index}].content')
-        return text
+        return role, text
 
     @staticmethod
     def _text_of(content, field: str) -> str:
