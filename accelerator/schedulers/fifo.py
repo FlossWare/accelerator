@@ -74,6 +74,12 @@ class BoundedFifoScheduler(ExecutionScheduler):
     def observers(self) -> list:
         return list(self._observers)
 
+    @property
+    def threads(self) -> list:
+        """The dispatcher worker threads (serving stacks join these on
+        shutdown; they exit once stopped AND the queue is drained)."""
+        return list(self._workers)
+
     def add_observer(self, observer) -> None:
         self._observers.append(observer)
 

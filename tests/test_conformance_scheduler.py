@@ -93,6 +93,18 @@ class BoundedFifoSchedulerConformance(QueuedSchedulerConformanceMixin,
         with self.assertRaises(ValueError):
             BoundedFifoScheduler(max_per_client=0)
 
+    def test_worker_threads_are_joinable_and_exit_after_shutdown(self):
+        """Serving stacks drain by joining the scheduler's threads."""
+        sched = BoundedFifoScheduler(queue_max=2, concurrency=1)
+        threads = sched.threads
+        self.assertEqual(len(threads), 1)
+        self.assertTrue(threads[0].is_alive())
+        sched.shutdown(drain_timeout=0.0)
+        threads[0].join(timeout=5.0)
+        self.assertFalse(threads[0].is_alive())
+        # A fresh list each call, but the same thread objects.
+        self.assertIs(sched.threads[0], threads[0])
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
