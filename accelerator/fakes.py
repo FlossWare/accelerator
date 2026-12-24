@@ -52,6 +52,8 @@ class FakeBackend(InferenceBackend):
         self.failure_count = 0
         self._cancel_event = threading.Event()
         self._interruptible = supports_cancellation
+        self._running_id: str | None = None
+        self._running_lock = threading.Lock()
 
     def capabilities(self) -> BackendCapabilities:
         return BackendCapabilities(
@@ -72,6 +74,8 @@ class FakeBackend(InferenceBackend):
                 f'fake device {self._device!r} is not ready')
         t0 = time.monotonic()
         self.execution_count += 1
+        with self._running_lock:
+            self._running_id = request.request_id
         try:
             if self.execute_delay_s:
                 # Sleep in small slices so cancellation stays responsive.
@@ -98,11 +102,20 @@ class FakeBackend(InferenceBackend):
                 execution_s=round(time.monotonic() - t0, 6),
             )
         finally:
+            with self._running_lock:
+                self._running_id = None
             self._cancel_event.clear()
 
-    def interrupt(self):
-        """Test hook: ask a running execution to stop (cooperative cancel)."""
+    def cancel(self, request_id: str) -> bool:
+        """Cooperative cancellation (only when supports_cancellation)."""
+        if not self._interruptible:
+            return False
+        with self._running_lock:
+            running = self._running_id
+        if running != request_id:
+            return False
         self._cancel_event.set()
+        return True
 
     def _cancelled_result(self, request: InferenceRequest,
                           elapsed: float) -> InferenceResult:

@@ -36,7 +36,7 @@ accelerator/
                     device/observer interfaces, the state machine
   fakes.py          deterministic FakeBackend / FakeDeviceProvider /
                     FakeModelRegistry (also executable examples)
-  schedulers/       DirectScheduler (bounded FIFO scheduler: issue #27)
+  schedulers/       DirectScheduler, BoundedFifoScheduler (issue #27)
 tests/
   test_conformance_backend.py    the suite any backend must pass
   test_conformance_scheduler.py  the suite any scheduler must pass
@@ -76,9 +76,10 @@ implementations; the fake-backed runs in this repo are the reference.
 
 - [x] Contracts + state machine + error taxonomy (#26)
 - [x] DirectScheduler reference implementation
+- [x] BoundedFifoScheduler: bounded admission, per-client caps, expiry at
+      dispatch, cooperative cancellation (#27)
 - [x] Fake backend / device provider / model registry
-- [x] Backend & scheduler conformance suites
-- [ ] Bounded FIFO scheduler with bounded admission, expiry, cancellation (#27)
+- [x] Backend & scheduler conformance suites (both schedulers pass the same one)
 - [ ] Routing policy + explicit fallback (#28)
 - [ ] OpenAI / Anthropic protocol adapters migrated from thinkpad-p1-gen8 (#28)
 - [ ] NPU / GPU backends extracted (#29, #30)

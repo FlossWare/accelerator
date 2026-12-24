@@ -27,7 +27,7 @@ from accelerator import (ErrorKind, ExecutionError, ExecutionEvent,
                          is_terminal)
 from accelerator.contracts.observer import ExecutionObserver
 from accelerator.fakes import FakeBackend, FakeModelRegistry
-from accelerator.schedulers import DirectScheduler
+from accelerator.schedulers import BoundedFifoScheduler, DirectScheduler
 
 
 def req(model: str = 'fake-model', prompt: str = 'hello',
@@ -175,6 +175,234 @@ class SchedulerConformanceMixin:
         sched = self.make_scheduler()
         sched.shutdown()
         self.assertEqual(sched.shutdown(), 0)
+
+
+class QueuedSchedulerConformanceMixin(SchedulerConformanceMixin):
+    """Additional contract tests for schedulers that queue (issue #27).
+
+    Direct execution has no queue, so expiry-in-queue, cancellation-in-queue,
+    bounded admission, and per-client caps only apply here.  A queued
+    scheduler that fails any of these is not interchangeable.
+    """
+
+    # -- hook for capped construction ---------------------------------------------
+
+    def make_capped_scheduler(self, queue_max: int,
+                              max_per_client: int | None):
+        """A fresh scheduler with *known* admission bounds (tests override)."""
+        raise NotImplementedError
+
+    def _wait_for_state(self, handle, state, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while handle.state() is not state and time.monotonic() < deadline:
+            time.sleep(0.002)
+        self.assertIs(handle.state(), state)
+
+    # -- expiry ---------------------------------------------------------------
+
+    def test_expired_queued_jobs_are_never_dispatched(self):
+        sched = self.make_scheduler()
+        backend = self.make_backend()
+        backend.execute_delay_s = 0.2
+        first = sched.submit(req(prompt='slow'), backend)
+        self._wait_for_state(first, ES.RUNNING)
+        # Deadline is in the past by the time the worker gets to it.
+        second = sched.submit(req(prompt='dead',
+                                  deadline=time.monotonic() + 0.05),
+                              backend)
+        self.assertTrue(second.wait(5), 'expired request never reached terminal')
+        self.assertIs(second.state(), ES.EXPIRED)
+        self.assertTrue(first.wait(5))
+        self.assertIs(first.state(), ES.COMPLETED)
+        # The expired request must never have reached the backend.
+        self.assertEqual(backend.execution_count, 1)
+
+    def test_deadline_spans_queue_wait(self):
+        """A deadline that survives submission but dies in the queue must
+        expire the request, never dispatch it late."""
+        sched = self.make_scheduler()
+        backend = self.make_backend()
+        backend.execute_delay_s = 0.2
+        first = sched.submit(req(prompt='slow'), backend)
+        self._wait_for_state(first, ES.RUNNING)
+        second = sched.submit(req(prompt='queued-behind-slow',
+                                  deadline=time.monotonic() + 0.1),
+                              backend)
+        self.assertTrue(second.wait(5))
+        self.assertIs(second.state(), ES.EXPIRED)
+        self.assertTrue(first.wait(5))
+        self.assertEqual(backend.execution_count, 1)
+
+    # -- cancellation -----------------------------------------------------------
+
+    def test_cancelled_queued_jobs_are_never_dispatched(self):
+        sched = self.make_scheduler()
+        backend = self.make_backend()
+        backend.execute_delay_s = 0.2
+        first = sched.submit(req(prompt='slow'), backend)
+        self._wait_for_state(first, ES.RUNNING)
+        second = sched.submit(req(prompt='never-runs'), backend)
+        self.assertTrue(second.cancel())
+        # Cancel takes effect immediately, without waiting for the worker.
+        self.assertIs(second.state(), ES.CANCELLED)
+        self.assertTrue(second.wait(0))
+        self.assertTrue(first.wait(5))
+        self.assertEqual(backend.execution_count, 1)
+        m = sched.metrics()
+        self.assertEqual(m.cancelled, 1)
+        self.assertEqual(m.completed, 1)
+
+    def test_cancel_of_running_work_is_cooperative(self):
+        sched = self.make_scheduler()
+        interruptible = FakeBackend(execute_delay_s=0.4,
+                                    supports_cancellation=True)
+        handle = sched.submit(req(prompt='long'), interruptible)
+        self._wait_for_state(handle, ES.RUNNING)
+        self.assertTrue(handle.cancel())
+        self.assertTrue(handle.wait(5))
+        self.assertIs(handle.state(), ES.CANCELLED)
+
+        # A non-interruptible backend reports the truth: cannot cancel.
+        stubborn = FakeBackend(execute_delay_s=0.2)
+        handle2 = sched.submit(req(prompt='stubborn'), stubborn)
+        self._wait_for_state(handle2, ES.RUNNING)
+        self.assertFalse(handle2.cancel())
+        self.assertTrue(handle2.wait(5))
+        self.assertIs(handle2.state(), ES.COMPLETED)
+
+    # -- bounded admission ---------------------------------------------------------
+
+    def test_full_queue_raises_overload_at_submit(self):
+        sched = self.make_capped_scheduler(queue_max=2, max_per_client=None)
+        backend = self.make_backend()
+        backend.execute_delay_s = 0.1
+        handles = [sched.submit(req(prompt='p0'), backend)]
+        self._wait_for_state(handles[0], ES.RUNNING)
+        handles.append(sched.submit(req(prompt='p1'), backend))
+        handles.append(sched.submit(req(prompt='p2'), backend))
+        # Queue now holds p1 and p2: full.
+        with self.assertRaises(OverloadError) as ctx:
+            sched.submit(req(prompt='overflow'), backend)
+        self.assertTrue(ctx.exception.retryable)
+        m = sched.metrics()
+        self.assertEqual(m.rejected, 1)
+        self.assertEqual(m.submitted, 3)
+        # Nothing was dropped silently: every admitted request ran.
+        for h in handles:
+            self.assertTrue(h.wait(5))
+        self.assertEqual(backend.execution_count, 3)
+
+    def test_per_client_cap_bounds_one_campaign(self):
+        """The cap bounds one client's QUEUED backlog; other clients pass."""
+        sched = self.make_capped_scheduler(queue_max=32, max_per_client=2)
+        backend = self.make_backend()
+        backend.execute_delay_s = 1.0
+        running = sched.submit(req(prompt='r',
+                                   metadata={'client': 'campaign'}), backend)
+        self._wait_for_state(running, ES.RUNNING)
+        queued = [sched.submit(req(prompt=f'c{i}',
+                                   metadata={'client': 'campaign'}), backend)
+                  for i in range(2)]
+        with self.assertRaises(OverloadError):
+            sched.submit(req(prompt='c3', metadata={'client': 'campaign'}),
+                         backend)
+        # A different client is not blocked by the campaign's backlog.
+        other = sched.submit(req(prompt='o1', metadata={'client': 'other'}),
+                             backend)
+        cancelled = sched.shutdown(drain_timeout=0.0)
+        self.assertEqual(cancelled, 3)  # c0, c1, o1 -- queued, never started
+
+    # -- shutdown ------------------------------------------------------------------
+
+    def test_shutdown_cancels_queued_and_lets_running_finish(self):
+        sched = self.make_scheduler()
+        backend = self.make_backend()
+        backend.execute_delay_s = 0.1
+        running = sched.submit(req(prompt='running'), backend)
+        queued = sched.submit(req(prompt='queued'), backend)
+        self._wait_for_state(running, ES.RUNNING)
+        cancelled = sched.shutdown(drain_timeout=5.0)
+        self.assertGreaterEqual(cancelled, 1)
+        self.assertIs(queued.state(), ES.CANCELLED)
+        self.assertTrue(running.wait(5), 'running work must be allowed to finish')
+        self.assertIs(running.state(), ES.COMPLETED)
+        with self.assertRaises(OverloadError):
+            sched.submit(req(prompt='after-shutdown'), backend)
+
+    # -- races ---------------------------------------------------------------------
+
+    def test_concurrent_submit_cancel_never_double_counts(self):
+        """Stress: many submits + cancels from many threads; afterwards the
+        metrics must account for every submitted request exactly once."""
+        sched = self.make_scheduler()
+        backend = self.make_backend()
+        backend.execute_delay_s = 0.005
+        handles = []
+        lock = threading.Lock()
+
+        def worker(n):
+            local = []
+            for i in range(20):
+                try:
+                    h = sched.submit(req(prompt=f'{n}-{i}'), backend)
+                except OverloadError:
+                    continue  # bounded admission may refuse; that is correct
+                local.append(h)
+                if i % 3 == 0:
+                    h.cancel()
+            with lock:
+                handles.extend(local)
+
+        threads = [threading.Thread(target=worker, args=(n,)) for n in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        for h in handles:
+            self.assertTrue(h.wait(10), 'a request never reached terminal')
+        sched.shutdown(drain_timeout=5.0)
+        m = sched.metrics()
+        terminals = (m.completed + m.failed + m.cancelled + m.expired)
+        self.assertEqual(terminals, m.submitted,
+                         f'accounting mismatch: {m.snapshot()}')
+        self.assertEqual(backend.execution_count
+                         + m.cancelled + m.expired + m.active_now, m.submitted)
+
+
+class BoundedFifoSchedulerConformance(QueuedSchedulerConformanceMixin,
+                                      unittest.TestCase):
+    """The bounded FIFO scheduler against the full suite."""
+
+    def make_scheduler(self, observers=None) -> BoundedFifoScheduler:
+        # Small bounds so the admission tests exercise the caps.
+        return BoundedFifoScheduler(queue_max=4, concurrency=1,
+                                    max_per_client=8, observers=observers)
+
+    def make_capped_scheduler(self, queue_max: int,
+                              max_per_client: int | None
+                              ) -> BoundedFifoScheduler:
+        return BoundedFifoScheduler(queue_max=queue_max, concurrency=1,
+                                    max_per_client=max_per_client)
+
+    def test_concurrency_above_one_executes_in_parallel(self):
+        sched = BoundedFifoScheduler(queue_max=8, concurrency=2)
+        backend = self.make_backend()
+        backend.execute_delay_s = 0.2
+        t0 = time.monotonic()
+        handles = [sched.submit(req(prompt=f'p{i}'), backend) for i in range(2)]
+        for h in handles:
+            self.assertTrue(h.wait(10))
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.38,
+                        'two requests should overlap on two workers')
+
+    def test_queue_max_and_concurrency_are_validated(self):
+        with self.assertRaises(ValueError):
+            BoundedFifoScheduler(queue_max=0)
+        with self.assertRaises(ValueError):
+            BoundedFifoScheduler(concurrency=0)
+        with self.assertRaises(ValueError):
+            BoundedFifoScheduler(max_per_client=0)
 
 
 class DirectSchedulerConformance(SchedulerConformanceMixin, unittest.TestCase):

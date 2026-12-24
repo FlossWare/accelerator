@@ -119,6 +119,27 @@ table.)  Rules:
 - **Non-goals** for v1: distributed scheduling, a queue daemon/broker,
   remote backends.
 
+### Implementations
+
+Both pass the same conformance suite — that interchangeability *is* the
+contract:
+
+- **`DirectScheduler`** — executes inline at submit; no queue, so nothing
+  expires and `cancel()` is truthfully `False` (work already ran).
+- **`BoundedFifoScheduler`** — bounded FIFO queue (`queue_max`), `concurrency`
+  workers, optional per-client queued-work cap
+  (`metadata['client']`, `max_per_client`).  Specifics:
+  - **Expiry is checked at dispatch, not on a timer.**  An item whose
+    deadline passed while queued transitions EXPIRED when a worker pops it
+    and is never dispatched.  Dead slots keep their queue position until
+    popped — simple, FIFO-honest, documented.
+  - **Per-client cap bounds queued backlog** (running work is bounded
+    globally by `concurrency`), so one campaign cannot monopolize the queue
+    while others still get in.
+  - **`shutdown(drain_timeout)`** cancels all queued work (returned count),
+    lets running work finish up to the timeout, and refuses further
+    submissions with `OverloadError`.
+
 ## Backend contract
 
 `InferenceBackend.capabilities()` + `execute(request)` + `supports(request)`.
@@ -132,6 +153,12 @@ table.)  Rules:
 - `supports()` is the fail-fast admission check (model + explicit device
   preference); per-request constraints (prompt length, KV window) override
   it to reject at admission rather than mid-execution.
+- **Cooperative cancellation** (`cancel(request_id)`, default `False`):
+  only backends advertising `capabilities().supports_cancellation` can
+  interrupt running work, and only when the request has not already
+  finished.  A `True` return means the interruption was *requested in
+  time* — the handle may still report COMPLETED if execution won the race;
+  callers re-check state.
 
 ## Streaming
 

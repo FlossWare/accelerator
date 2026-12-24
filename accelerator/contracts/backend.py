@@ -62,3 +62,15 @@ class InferenceBackend(ABC):
         return (request.model in caps.models
                 and (not caps.devices or requested_device is None
                      or requested_device in caps.devices))
+
+    def cancel(self, request_id: str) -> bool:
+        """Cooperatively interrupt a *running* request (issue #27).
+
+        Returns True only when the interruption was requested in time;
+        False when the backend cannot interrupt (the default) or the
+        request already finished.  A True return does not guarantee the
+        handle reports CANCELLED -- execution may have completed first;
+        callers re-check state.  Backends advertising
+        ``capabilities().supports_cancellation`` must override this.
+        """
+        return False
