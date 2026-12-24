@@ -86,7 +86,13 @@ class BoundedFifoScheduler(ExecutionScheduler):
                 raise ExecutionError(
                     ErrorKind.INVALID_REQUEST,
                     f'expected InferenceRequest, got {type(request).__name__}')
-            if not backend.supports(request):
+            try:
+                supported = backend.supports(request)
+            except ExecutionError:
+                # A specific admission refusal (e.g. KV-window violation).
+                self._metrics.rejected += 1
+                raise
+            if not supported:
                 caps = backend.capabilities()
                 self._metrics.rejected += 1
                 if request.model not in caps.models:

@@ -54,8 +54,13 @@ class InferenceBackend(ABC):
         names a device in ``metadata['device']`` -- device membership from
         capabilities.  Requests without a device preference are routable
         anywhere the model is served; the routing layer chooses.
+
         Backends with per-request constraints (prompt length, KV window)
-        override this to fail fast at admission instead of mid-execution.
+        override this to fail fast at admission instead of mid-execution:
+        return False for model/device mismatches, and raise
+        :class:`ExecutionError` (``INVALID_REQUEST``) with the specific
+        reason when the model matches but a constraint is violated --
+        schedulers count both as admission rejections.
         """
         caps = self.capabilities()
         requested_device = request.metadata.get('device')

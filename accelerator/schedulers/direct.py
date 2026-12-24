@@ -58,7 +58,13 @@ class DirectScheduler(ExecutionScheduler):
             self._tally_rejected()
             raise ExecutionError(ErrorKind.INVALID_REQUEST,
                                  f'expected InferenceRequest, got {type(request).__name__}')
-        if not backend.supports(request):
+        try:
+            supported = backend.supports(request)
+        except ExecutionError:
+            # A specific admission refusal (e.g. KV-window violation).
+            self._tally_rejected()
+            raise
+        if not supported:
             caps = backend.capabilities()
             self._tally_rejected()
             if request.model not in caps.models:

@@ -112,6 +112,23 @@ class SchedulerConformanceMixin:
             sched.submit('not a request', self.make_backend())
         self.assertEqual(ctx.exception.kind, ErrorKind.INVALID_REQUEST)
 
+    def test_supports_raising_specific_reason_counts_as_rejected(self):
+        """A backend may raise a specific admission refusal from
+        supports(); the scheduler must preserve the reason and count it."""
+        class PickyBackend(FakeBackend):
+            def supports(self, request):
+                if request.prompt == 'way too long':
+                    raise ExecutionError(
+                        ErrorKind.INVALID_REQUEST,
+                        'prompt exceeds the NPUW KV window (64+64)')
+                return super().supports(request)
+
+        sched = self.make_scheduler()
+        with self.assertRaises(ExecutionError) as ctx:
+            sched.submit(req(prompt='way too long'), PickyBackend())
+        self.assertIn('KV window', str(ctx.exception))
+        self.assertEqual(sched.metrics().rejected, 1)
+
     # -- failure propagation ---------------------------------------------------------
 
     def test_backend_failure_surfaces_as_failed_state(self):

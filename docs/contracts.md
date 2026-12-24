@@ -175,7 +175,10 @@ contract:
   execution device.
 - `supports()` is the fail-fast admission check (model + explicit device
   preference); per-request constraints (prompt length, KV window) override
-  it to reject at admission rather than mid-execution.
+  it to reject at admission rather than mid-execution: `False` for
+  model/device mismatches, a raised `ExecutionError(INVALID_REQUEST)` with
+  the specific reason when the model matches but a constraint is violated.
+  Schedulers count both as admission rejections and preserve the reason.
 - **Cooperative cancellation** (`cancel(request_id)`, default `False`):
   only backends advertising `capabilities().supports_cancellation` can
   interrupt running work, and only when the request has not already
