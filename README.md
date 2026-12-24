@@ -8,7 +8,8 @@ backends — the shared foundation the accelerator repos are built on:
 | **accelerator** (this repo) | Contracts, schedulers, routing, protocol adapters, fakes + conformance suites |
 | [accelerator-npu](https://github.com/FlossWare/accelerator-npu) | Intel NPU backends (OpenVINO GenAI / NPUW) |
 | [accelerator-gpu](https://github.com/FlossWare/accelerator-gpu) | Intel GPU backends (OpenVINO GPU, Vulkan/Ollama) |
-| [thinkpad-p1-gen8](https://github.com/FlossWare/thinkpad-p1-gen8) | Machine-specific config, integration, validation, benchmarks |
+| [accelerator-serving](https://github.com/FlossWare/accelerator-serving) | Reference HTTP serving stack on these contracts (Anthropic + OpenAI endpoints) |
+| [thinkpad-p1-gen8](https://github.com/FlossWare/thinkpad-p1-gen8) | Machine-specific config, validation, benchmarks, packaging |
 
 Design issues: [thinkpad-p1-gen8 #26–#30](https://github.com/FlossWare/thinkpad-p1-gen8/issues/26).
 The contract document — the authority for all semantics — is
