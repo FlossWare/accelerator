@@ -37,10 +37,12 @@ accelerator/
   fakes.py          deterministic FakeBackend / FakeDeviceProvider /
                     FakeModelRegistry (also executable examples)
   schedulers/       DirectScheduler, BoundedFifoScheduler (issue #27)
+  routing.py        Router + explicit, observable fallback policy (#28)
 tests/
   test_conformance_backend.py    the suite any backend must pass
   test_conformance_scheduler.py  the suite any scheduler must pass
   test_contracts.py              state machine + deadline + fakes
+  test_routing.py                no-silent-fallback + fallback observability
 ```
 
 Stdlib only; Python ≥ 3.10; no hardware required for any test.
@@ -80,7 +82,7 @@ implementations; the fake-backed runs in this repo are the reference.
       dispatch, cooperative cancellation (#27)
 - [x] Fake backend / device provider / model registry
 - [x] Backend & scheduler conformance suites (both schedulers pass the same one)
-- [ ] Routing policy + explicit fallback (#28)
+- [x] Routing policy + explicit, observable fallback (#28)
 - [ ] OpenAI / Anthropic protocol adapters migrated from thinkpad-p1-gen8 (#28)
 - [ ] NPU / GPU backends extracted (#29, #30)
 

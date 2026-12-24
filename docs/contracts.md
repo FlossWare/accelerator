@@ -15,7 +15,7 @@ bug — in the implementation or here, fixed together.
 | Concern | Owner |
 |---|---|
 | Protocol adapters (OpenAI, Anthropic, native REST) | `accelerator` adapters (serving repos consume them) |
-| Routing (choose a backend for a request) | caller / routing policy in `accelerator` |
+| Routing (choose a backend for a request) | `Router` in `accelerator` (policy explicit, observable) |
 | Scheduling (admission, ordering, dispatch) | `ExecutionScheduler` implementations |
 | Backend execution (OpenVINO NPU, Vulkan GPU, Ollama, CPU, fake) | `accelerator-npu`, `accelerator-gpu`, other backend repos |
 | Machine-specific config, integration, validation | `thinkpad-p1-gen8` |
@@ -23,6 +23,29 @@ bug — in the implementation or here, fixed together.
 A backend must not know which scheduler submitted its work.  A scheduler
 must not depend on OpenVINO/Vulkan/Ollama-specific APIs.  Routing is
 separate from scheduling and from backend execution.
+
+## Routing (issue #28)
+
+`Router.select(request)` → `RoutingDecision(backend, fallback_used,
+fallback_reason, rejected)`; the caller submits `decision.backend` to a
+scheduler and stamps completed results with `annotate_fallback(result,
+decision)` so the cross-device routing is visible in telemetry.
+
+- **First choice** is the first registered backend that supports the
+  request (model + explicit device) and is not *known* to be unready (via
+  an optional `DeviceProvider`; unknown readiness never blocks routing --
+  the backend's execute-time check remains authoritative).
+- **A request demanding a device is only ever routed to a backend serving
+  that device.**  No eligible backend → `DeviceUnavailableError`, never a
+  silent substitution.  This is how "NPU-only requests cannot silently
+  execute on CPU or GPU" is enforced.
+- **Fallback is explicit and observable.**  `allow_fallback=True` (off by
+  default) lets the router cross devices when no ready eligible backend
+  exists; the decision then carries `fallback_used=True` plus a reason,
+  and `annotate_fallback` propagates it into the result.  Fallback crosses
+  devices, never models: a backend that does not serve the model is never
+  a fallback target.
+- Unknown model → `UnsupportedModelError` under every policy.
 
 ## The three facts that are never conflated
 
