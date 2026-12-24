@@ -12,4 +12,5 @@ from .routing import Router, RoutingDecision, annotate_fallback
 __version__ = '0.1.0'
 
 __all__ = list(_contract_all) + ['contracts',
-                                 'Router', 'RoutingDecision', 'annotate_fallback']
+                                 'Router', 'RoutingDecision', 'annotate_fallback',
+                                 'testing']
