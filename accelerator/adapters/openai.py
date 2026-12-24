@@ -143,6 +143,6 @@ class OpenAIChatAdapter:
                         400, f'{field}[{i}].text must be a string',
                         param=field)
                 parts.append(text)
-            return ''.join(parts)
+            return '\n'.join(parts)
         raise AdapterError.openai(
             400, f'{field} must be a string or array', param=field)

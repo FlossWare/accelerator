@@ -27,10 +27,31 @@ from .errors import AdapterError
 
 
 class AnthropicMessagesAdapter:
-    """Translate Anthropic Messages payloads <-> the normalized contract."""
+    """Translate Anthropic Messages payloads <-> the normalized contract.
 
-    def __init__(self, prompt_separator: str = '\n\n'):
+    ``prompt_formatter(system, turns)`` turns the validated
+    (role, text) pairs into the model prompt -- the adapter does not
+    hardcode a chat template.  ``turns`` is a list of ``(role, text)``
+    tuples.  The default flattens system + raw text with
+    ``prompt_separator``; serving layers with model-specific formats
+    (``Human:``/``Assistant:`` tagging) inject their own.
+
+    ``max_tokens_limit`` (default 4096) is the protocol-level ceiling on
+    ``max_tokens``; backend-level bounds (KV window) are checked by the
+    serving layer, which knows the backend.
+    """
+
+    def __init__(self, prompt_separator: str = '\n\n',
+                 max_tokens_limit: int = 4096,
+                 prompt_formatter=None):
         self._sep = prompt_separator
+        self._max_tokens_limit = max_tokens_limit
+        self._formatter = prompt_formatter or self._default_formatter
+
+    @staticmethod
+    def _default_formatter(system: str, turns: list) -> str:
+        parts = ([system] if system else []) + [text for _r, text in turns]
+        return '\n\n'.join(parts)
 
     # -- protocol -> contract ---------------------------------------------------
 
@@ -51,12 +72,22 @@ class AnthropicMessagesAdapter:
             raise AdapterError.anthropic(
                 400, 'invalid_request_error',
                 'max_tokens must be a positive integer')
+        if max_tokens > self._max_tokens_limit:
+            raise AdapterError.anthropic(
+                400, 'invalid_request_error',
+                f'max_tokens must be at most {self._max_tokens_limit}')
         if payload.get('stream'):
             raise AdapterError.anthropic(
                 400, 'invalid_request_error',
                 'stream=true is not supported: this backend is '
                 'non-streaming, and pretending to stream would hide '
                 'real first-token latency (issue #24)')
+        if payload.get('tools'):
+            raise AdapterError.anthropic(
+                400, 'invalid_request_error',
+                'tool use is not supported by this text-only backend; '
+                'requests carrying tools are rejected rather than '
+                'silently ignored')
 
         system = self._text_of(payload.get('system'),
                                 'system') if payload.get('system') else ''
@@ -66,7 +97,7 @@ class AnthropicMessagesAdapter:
                 400, 'invalid_request_error',
                 'messages must be a non-empty array')
         turns = [self._turn(m, i) for i, m in enumerate(messages)]
-        prompt = self._sep.join(([system] if system else []) + turns)
+        prompt = self._formatter(system, turns)
         if not prompt.strip():
             raise AdapterError.anthropic(
                 400, 'invalid_request_error', 'messages must contain text')
@@ -106,7 +137,7 @@ class AnthropicMessagesAdapter:
 
     # -- internals -------------------------------------------------------------
 
-    def _turn(self, message, index: int) -> str:
+    def _turn(self, message, index: int) -> tuple:
         if not isinstance(message, dict):
             raise AdapterError.anthropic(
                 400, 'invalid_request_error',
@@ -122,7 +153,7 @@ class AnthropicMessagesAdapter:
             raise AdapterError.anthropic(
                 400, 'invalid_request_error',
                 f'messages[{index}].content must contain text')
-        return text
+        return role, text
 
     @staticmethod
     def _text_of(content, field: str) -> str:
@@ -143,7 +174,7 @@ class AnthropicMessagesAdapter:
                         400, 'invalid_request_error',
                         f'{field}[{i}].text must be a string')
                 parts.append(text)
-            return ''.join(parts)
+            return '\n'.join(parts)
         raise AdapterError.anthropic(
             400, 'invalid_request_error', f'{field} must be a string or array')
 

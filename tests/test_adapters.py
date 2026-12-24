@@ -67,7 +67,7 @@ class AnthropicParseTests(unittest.TestCase):
             {'role': 'user', 'content': [
                 {'type': 'text', 'text': 'part one '},
                 {'type': 'text', 'text': 'part two'}]}]))
-        self.assertEqual(req.prompt, 'part one part two')
+        self.assertEqual(req.prompt, 'part one \npart two')
 
     def test_system_blocks_are_accepted(self):
         req = self.adapter.parse(self.valid(
@@ -119,6 +119,27 @@ class AnthropicParseTests(unittest.TestCase):
 
     def test_stream_true_is_refused_not_faked(self):
         self._assert_400(self.valid(stream=True), 'stream=true is not supported')
+
+    def test_tools_are_rejected_not_ignored(self):
+        self._assert_400(self.valid(
+            tools=[{'name': 'x', 'input_schema': {}}]), 'tool use')
+
+    def test_max_tokens_ceiling_is_enforced(self):
+        self._assert_400(self.valid(max_tokens=99999), 'at most 4096')
+
+    def test_custom_prompt_formatter_receives_roles(self):
+        tagged = AnthropicMessagesAdapter(
+            prompt_formatter=lambda system, turns: (
+                ('SYSTEM: ' + system + '\n\n' if system else '')
+                + '\n'.join(f'{r.upper()}: {t}' for r, t in turns)
+                + '\nASSISTANT:'))
+        req = tagged.parse(self.valid(
+            system='Be terse.',
+            messages=[{'role': 'user', 'content': 'one'},
+                      {'role': 'assistant', 'content': 'two'}]))
+        self.assertEqual(req.prompt,
+                         'SYSTEM: Be terse.\n\nUSER: one\nASSISTANT: two'
+                         '\nASSISTANT:')
 
     def test_non_object_body_is_400(self):
         self._assert_400('not a dict', 'JSON object')
